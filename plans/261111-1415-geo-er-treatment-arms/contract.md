@@ -49,7 +49,9 @@ amendment A1 (plan 261106).
 3. **Arm C unchanged.** It waits for the evidence check and its own decision.
 4. **GPU (D26, revised 2026-11-14).** Colab, fp16, same recipe, replacing the V100
    in the training-recipe row. All compared arms (G, A, B, S at every seed) run on
-   one card in one session, recorded per run; the OOF folds may run on another
+   one card type, recorded per run. Revised 2026-11-18 (signed off by the
+   researcher): no G4 was available, so the arms run on the **NVIDIA L4**, split
+   into one session per seed (42, 43, 44), each with G, A, S and B; the OOF folds may run on another
    card (they only select pairs and are not compared). Several runs may share the
    card as separate processes.
 5. **Seeds.** G, A, B and S each run with seeds 42, 43 and 44, so S − A, S − G and
