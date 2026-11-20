@@ -106,3 +106,12 @@ Fixed before any Companies OOF prediction exists.
 6. **Extra seeds (2026-11-14).** A, S and G also run with seeds 43 and 44 (B
    seed 42 only), all on the same card and session, so S vs A and S vs G can be
    tested across three seeds. Same recipe; only `SEED` changes.
+
+### A2 — B seeds 43/44 (2026-11-20; signed off by the researcher 2026-11-20)
+
+Arm B also runs with seeds 43 and 44, so every Companies arm (G, A, S, B) has
+three seeds and S − B can be tested across seeds. Same recipe, same B bundle
+(`refinement/category-rule-B`, train SHA-256 `c6cec741…`), same card as the other
+Companies arms (NVIDIA RTX PRO 6000 Blackwell, Colab G4). **Disclosure:** decided
+after the seed-42 results were known (B tied S at seed 42); the added seeds only
+complete the planned three-seed design and change no rule or setting.
