@@ -206,3 +206,20 @@ points to soft targets as a cheaper, gentler treatment.
   arm and seed. WDC is the development set; Companies and Geo-ER would get the
   frozen method only.
 
+### A7 — 2026-11-25, WDC on one card at three seeds — draft, needs researcher sign-off
+
+Supersedes the seeds and GPU lines of A6 (A6's arm S definition is unchanged)
+and records D27 (arm C dropped for now) for WDC.
+
+- **Arms:** G, A, S and B, each at seeds 42, 43 and 44 (12 runs). C and C2 are
+  not run (D27).
+- **One card for all 12 runs:** the card used for the first WDC session (Colab
+  G4, NVIDIA RTX PRO 6000 Blackwell, preferred; NVIDIA L4 if no G4 is available)
+  is used for every WDC run, recorded per run (`EXPECTED_GPU` = the card's exact
+  name). No mixing of cards within WDC.
+- **One session per seed** (4 runs in parallel: G, A, S, B), because Colab
+  sessions disconnect.
+- **Historical runs:** the earlier seed-42 runs (A, B, C, G on the V100; S on a
+  T4, 2026-11-12) stay as reported and are not pooled with these runs.
+- **Recipe, bundles, analysis:** unchanged (section 5; A6; section 6). Paired
+  bootstrap pooled over seeds plus per-seed McNemar, as for Companies and Geo-ER.
