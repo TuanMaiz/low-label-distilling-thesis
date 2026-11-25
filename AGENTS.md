@@ -76,8 +76,9 @@ Current direction (updated 2026-11-17):
   `plans/journals/2026-11-12-wdc-soft-target-arm-S-exploratory.md` and
   `plans/journals/2026-11-14-companies-arm-S-three-seeds.md`.
   S as the thesis's main method is awaiting supervisor input.
-- Next candidates: Geo-ER G/A then S; Companies B seeds 43/44; Companies C
-  (evidence check about USD 1.85); ablations (teacher vote share, calibrated
+- Next candidates (updated 2026-11-25): WDC G/A/S/B at seeds 42–44 on one
+  card; Companies B seeds 43/44 (G4); two cross-encoder students RoBERTa-base and
+  DeBERTa-v3-base (D28). Arm C dropped for now (D27). Ablations (teacher vote share, calibrated
   student probabilities) only as predeclared arms. Known limitation: the
   student's p is uncalibrated (17 flagged pairs with p < 0.5 barely softened);
   see `reviewers-question-mock/q06-soft-target-mixes-label-and-probability.md`.

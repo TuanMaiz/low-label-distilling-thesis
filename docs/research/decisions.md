@@ -1,6 +1,6 @@
 # Các quyết định đã bàn và đã chốt
 
-Ngày tổng hợp: 2026-10-19; cập nhật D18–D21 ngày 2026-10-22, D22 ngày 2026-10-24, D23 ngày 2026-10-28, D24 ngày 2026-11-04, D25 ngày 2026-11-06, D26 ngày 2026-11-12 (sửa 2026-11-14). Bản này ghi lại trao đổi hiện có và các nhật ký trong repo; không thay thế giao thức thí nghiệm hoặc cấp quyền chạy thêm. Ngày dưới đây là ngày quyết định nếu có căn cứ; ngày không chắc được đánh dấu `[CẦN XÁC NHẬN]`.
+Ngày tổng hợp: 2026-10-19; cập nhật D18–D21 ngày 2026-10-22, D22 ngày 2026-10-24, D23 ngày 2026-10-28, D24 ngày 2026-11-04, D25 ngày 2026-11-06, D26 ngày 2026-11-12 (sửa 2026-11-14), D27–D28 ngày 2026-11-25. Bản này ghi lại trao đổi hiện có và các nhật ký trong repo; không thay thế giao thức thí nghiệm hoặc cấp quyền chạy thêm. Ngày dưới đây là ngày quyết định nếu có căn cứ; ngày không chắc được đánh dấu `[CẦN XÁC NHẬN]`.
 
 Các đề nghị của assistant chưa được researcher chốt được đặt trong [ideas.md](ideas.md). Vấn đề chưa giải quyết nằm trong [open-questions.md](open-questions.md). Không tự điền lý do hay phương án bị loại nếu lịch sử không ghi nhận.
 
@@ -238,3 +238,20 @@ Các đề nghị của assistant chưa được researcher chốt được đ�
 - **Nguồn:** Trao đổi 2026-11-12; amendment A6 của [contract plan 261023](../../plans/261023-2015-wdc-guideline-judge-treatment/contract.md).
 - **Sửa đổi 2026-11-14:** A100 thường không có trên Colab. Quy tắc đổi thành: mỗi nhóm arm được so sánh với nhau chạy trên cùng một card (A100 hoặc RTX PRO 6000 Blackwell "G4"), tên card ghi trong từng run. Bộ Companies (A, G, B, S và seed 43/44 của A, S) chạy trên RTX PRO 6000 Blackwell. Run WDC S thăm dò (2026-11-12) chạy trên T4.
 
+## D27 — Tạm bỏ arm C (category rule theo evidence check) trên mọi dataset
+
+- **Ngày:** 2026-11-25.
+- **Quyết định:** Tạm không chạy arm C: không chạy evidence check v2 cho WDC (C2), Companies, Geo-ER và không huấn luyện C. Các arm còn lại là G, A, S (nhãn mềm) và B (loại bỏ).
+- **Lý do:** Researcher quyết định tạm bỏ. Bối cảnh: C thua A trên WDC (−1,7 điểm F1 test; cả 10 lần lật nhãn đều làm nhãn đúng thành sai), và nhãn mềm (S) đã thành cách xử lý chính.
+- **Phương án hoãn:** Chạy C2 trên WDC (khoảng USD 3,3), C trên Companies (khoảng USD 1,85) và Geo-ER (khoảng USD 2,75). Có thể mở lại bằng quyết định mới. Kết quả C cũ trên WDC (seed 42, V100) giữ nguyên, báo cáo là kết quả lịch sử.
+- **Giới hạn:** Các contract 261106, 261111 và amendment A5 của WDC vẫn ghi C; C coi như không chạy theo quyết định này.
+- **Nguồn:** Trao đổi 2026-11-25.
+
+## D28 — Thêm hai student cross-encoder: RoBERTa-base và DeBERTa-v3-base
+
+- **Ngày:** 2026-11-25.
+- **Quyết định:** Ngoài Qwen3-Reranker-0.6B, thêm hai student dạng cross-encoder (encoder + classification head 2 lớp): `FacebookAI/roberta-base` và `microsoft/deberta-v3-base`, đúng thiết kế ban đầu 3 model (D02).
+- **Lý do:** Researcher muốn kiểm chứng giả thuyết "cross-encoder làm tốt nhất". Theo định nghĩa trong Zhang et al. 2026 (arXiv 2607.24688), Qwen3-Reranker đọc logit yes/no là generative matcher, không phải cross-encoder; hai model mới cho phép so 2 cross-encoder với 1 generative matcher. RoBERTa-base là nền của Ditto và là student trong Steiner & Bizer (arXiv 2606.28823; trên WDC 71,2 F1 so với 57,1 của Qwen3-0.6B); DeBERTa-base là encoder của Unicorn (SIGMOD 2023). Đây là giả thuyết cần kiểm chứng, không phải tiền đề.
+- **Phương án đã cân nhắc:** Qwen3-1.7B (generative, cùng họ); Qwen3-Reranker-4B (chi phí cao); Qwen3-0.6B với classification head (so sánh head sạch nhất nhưng ít đa dạng); ModernBERT (vấn đề FlashAttention/fp16 trên T4); jina-reranker (giấy phép CC-BY-NC).
+- **Việc cần làm:** Hỗ trợ soft target (cross-entropy với target xác suất 2 lớp) trong đường `classification_student`; config, runner, OOF fold riêng cho mỗi model; DeBERTa-v3 cần trọng số fp32 (lỗi NaN đã biết khi fp16). Hyperparameter và card GPU chốt trong contract trước khi chạy.
+- **Nguồn:** Trao đổi 2026-11-25; báo cáo research cùng ngày.
