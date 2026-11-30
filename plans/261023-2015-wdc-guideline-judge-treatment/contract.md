@@ -211,14 +211,13 @@ points to soft targets as a cheaper, gentler treatment.
 Supersedes the seeds and GPU lines of A6 (A6's arm S definition is unchanged)
 and records D27 (arm C dropped for now) for WDC.
 
-- **Arms:** G, A, S and B, each at seeds 42, 43 and 44 (12 runs). C and C2 are
-  not run (D27).
-- **One card for all 12 runs:** the card used for the first WDC session (Colab
-  G4, NVIDIA RTX PRO 6000 Blackwell, preferred; NVIDIA L4 if no G4 is available)
-  is used for every WDC run, recorded per run (`EXPECTED_GPU` = the card's exact
-  name). No mixing of cards within WDC.
-- **One session per seed** (4 runs in parallel: G, A, S, B), because Colab
-  sessions disconnect.
+- **Arms (revised 2026-11-30, D29):** G, A and S, each at seeds 42, 43 and 44
+  (9 runs). B, C and C2 are not run (D27, D29).
+- **One card for all 9 runs (revised 2026-11-30, D29):** NVIDIA T4 (Colab),
+  recorded per run (`EXPECTED_GPU` = the card's exact name). No mixing of cards
+  within WDC.
+- **Sessions:** split as needed because Colab sessions disconnect (e.g. one seed
+  or one arm per session); the split does not change the recipe.
 - **Historical runs:** the earlier seed-42 runs (A, B, C, G on the V100; S on a
   T4, 2026-11-12) stay as reported and are not pooled with these runs.
 - **Recipe, bundles, analysis:** unchanged (section 5; A6; section 6). Paired

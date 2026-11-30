@@ -1,6 +1,6 @@
 # Các quyết định đã bàn và đã chốt
 
-Ngày tổng hợp: 2026-10-19; cập nhật D18–D21 ngày 2026-10-22, D22 ngày 2026-10-24, D23 ngày 2026-10-28, D24 ngày 2026-11-04, D25 ngày 2026-11-06, D26 ngày 2026-11-12 (sửa 2026-11-14), D27–D28 ngày 2026-11-25. Bản này ghi lại trao đổi hiện có và các nhật ký trong repo; không thay thế giao thức thí nghiệm hoặc cấp quyền chạy thêm. Ngày dưới đây là ngày quyết định nếu có căn cứ; ngày không chắc được đánh dấu `[CẦN XÁC NHẬN]`.
+Ngày tổng hợp: 2026-10-19; cập nhật D18–D21 ngày 2026-10-22, D22 ngày 2026-10-24, D23 ngày 2026-10-28, D24 ngày 2026-11-04, D25 ngày 2026-11-06, D26 ngày 2026-11-12 (sửa 2026-11-14), D27–D28 ngày 2026-11-25, D29 ngày 2026-11-30. Bản này ghi lại trao đổi hiện có và các nhật ký trong repo; không thay thế giao thức thí nghiệm hoặc cấp quyền chạy thêm. Ngày dưới đây là ngày quyết định nếu có căn cứ; ngày không chắc được đánh dấu `[CẦN XÁC NHẬN]`.
 
 Các đề nghị của assistant chưa được researcher chốt được đặt trong [ideas.md](ideas.md). Vấn đề chưa giải quyết nằm trong [open-questions.md](open-questions.md). Không tự điền lý do hay phương án bị loại nếu lịch sử không ghi nhận.
 
@@ -256,3 +256,11 @@ Các đề nghị của assistant chưa được researcher chốt được đ�
 - **Phương án đã cân nhắc:** Qwen3-1.7B (generative, cùng họ); Qwen3-Reranker-4B (chi phí cao); Qwen3-0.6B với classification head (so sánh head sạch nhất nhưng ít đa dạng); ModernBERT (vấn đề FlashAttention/fp16 trên T4); jina-reranker (giấy phép CC-BY-NC).
 - **Việc cần làm:** Hỗ trợ soft target (cross-entropy với target xác suất 2 lớp) trong đường `classification_student`; config, runner, OOF fold riêng cho mỗi model; DeBERTa-v3 cần trọng số fp32 (lỗi NaN đã biết khi fp16). Hyperparameter và card GPU chốt trong contract trước khi chạy.
 - **Nguồn:** Trao đổi 2026-11-25; báo cáo research cùng ngày.
+
+## D29 — Các run còn lại chạy trên T4; bỏ arm B cho các run còn lại
+
+- **Ngày:** 2026-11-30.
+- **Quyết định:** (1) Vì nhiều ngày không lấy được L4/G4 trên Colab (chỉ được cấp T4), các run còn lại chạy trên **NVIDIA T4**, fp16, cùng recipe; mỗi nhóm arm được so sánh vẫn chạy trên cùng một card (D26). (2) Bỏ arm B (loại bỏ cặp nghi ngờ) cho các run còn lại: WDC chỉ chạy G, A, S ở seed 42, 43, 44; không chạy Companies B seed 43/44 (amendment A2 của Companies không thực hiện); hai student cross-encoder (D28) chỉ chạy G, A, S.
+- **Lý do:** Researcher quyết định để giảm số run trên T4 chậm. Kết quả B đã có giữ nguyên: Geo-ER (3 seed, L4), Companies (seed 42, RTX PRO 6000), WDC (seed 42, V100, lịch sử).
+- **Hệ quả:** So sánh S với B chỉ có trên Geo-ER (3 seed) và Companies (1 seed); không có trên WDC mới và trên hai cross-encoder.
+- **Nguồn:** Trao đổi 2026-11-30.

@@ -115,3 +115,8 @@ three seeds and S − B can be tested across seeds. Same recipe, same B bundle
 Companies arms (NVIDIA RTX PRO 6000 Blackwell, Colab G4). **Disclosure:** decided
 after the seed-42 results were known (B tied S at seed 42); the added seeds only
 complete the planned three-seed design and change no rule or setting.
+
+### A3 — A2 not carried out (2026-11-30, D29)
+
+B seeds 43/44 are not run (D29: B dropped for the remaining runs). Companies B
+stays at seed 42 only (RTX PRO 6000); S − B is reported for seed 42 only.
