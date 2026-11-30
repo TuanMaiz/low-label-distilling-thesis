@@ -88,3 +88,24 @@ Nguồn và venue đã tra nằm trong [memo uncertainty liên ngành](../../pla
 | Quan sát / giả thuyết / kết luận | “Có xung đột capacity” là quan sát; “model bỏ qua capacity” là giả thuyết. | Phải kiểm tra trên mẫu khác hoặc qua can thiệp; không lấy chính ví dụ tạo giả thuyết làm toàn bộ bằng chứng xác nhận. |
 
 Nguồn: [nhật ký Errudite](../../plans/journals/2026-10-03-errudite-principles-learned.md), [nhật ký mental models](../../plans/journals/2026-10-04-analysis-mental-models-and-hypothesis-validation.md), [CheckList](https://aclanthology.org/2020.acl-main.442/), trao đổi trực tiếp cuối chat về câu hỏi “vì sao”.
+
+## Nhãn mềm (soft target) tác động lên student thế nào
+
+Ghi lại từ trao đổi 2026-11-30 (arm S, D29/D28). Áp dụng như nhau cho reranker và cross-encoder; chỉ khác chỗ lấy hai điểm đầu ra.
+
+- **Hai điểm đầu ra:** reranker lấy điểm của từ "no"/"yes"; cross-encoder lấy hai đầu ra của classification head. Softmax đổi thành p(match), loss so p với target: `F.cross_entropy(logits, target)`, nhận cả nhãn 0/1 lẫn cặp xác suất.
+- **Lực đẩy mỗi cặp tỉ lệ với `p(model) − target`:**
+
+  | Target | Model nói 0,90 | Model nói 0,55 | Dừng ở |
+  |---|---|---|---|
+  | Nhãn cứng "match" (1,0) | đẩy lên (−0,10) | đẩy lên (−0,45) | đẩy mãi về 1,0 |
+  | Nhãn mềm 0,55 | **đẩy xuống** (+0,35) | **không đẩy** (0) | đứng ở 0,55 |
+
+  Nhãn cứng nói "hãy chắc chắn"; nhãn mềm nói "chỉ tự tin đến mức này".
+- **Tác động lên student:**
+  1. **Nhãn sai gây ít hại hơn.** Nhãn cứng sai kéo model tới mức chắc chắn sai; target mềm gần 0,5 gần như không kéo, nên các cặp tương tự được học chủ yếu từ 95% cặp sạch.
+  2. **Cặp đúng nhưng khó vẫn dạy.** Hướng vẫn theo teacher, chỉ yếu hơn; cách loại bỏ (B) mất hẳn các cặp này.
+  3. **Model bớt tự tin quá mức trên ca khó.** Nó học "những cặp kiểu này là ranh giới", nên điểm trên cặp test tương tự gần giữa hơn; threshold chọn trên validation quyết định vạch phân chia. Nhãn mềm đổi dự đoán test qua điểm đã học và threshold, không lật nhãn nào.
+- **Khác biệt với cross-encoder full fine-tuning:** tín hiệu "bớt chắc chắn" đi vào toàn bộ encoder, không chỉ LoRA adapter như reranker. Giúp nhiều hơn hay ít hơn là câu hỏi mở cần kết quả.
+- **Độ tin cậy của chính student:** mỗi student trộn xác suất OOF của chính nó (OOF không dùng chung). Phân tích bằng gold train (2026-11-19) cho thấy nhãn mềm giúp khi student là ý kiến thứ hai đáng tin trên nhóm cặp nghi ngờ.
+- **Nguồn:** `models/generative_reranker_student.py` (loss), `supervision/build_soft_target_dataset.py`, `reviewers-question-mock/q06-soft-target-mixes-label-and-probability.md`, journal `plans/journals/2026-11-19-geo-er-arms-and-train-gold-analysis.md`.
