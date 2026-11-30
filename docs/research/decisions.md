@@ -263,4 +263,5 @@ Các đề nghị của assistant chưa được researcher chốt được đ�
 - **Quyết định:** (1) Vì nhiều ngày không lấy được L4/G4 trên Colab (chỉ được cấp T4), các run còn lại chạy trên **NVIDIA T4**, fp16, cùng recipe; mỗi nhóm arm được so sánh vẫn chạy trên cùng một card (D26). (2) Bỏ arm B (loại bỏ cặp nghi ngờ) cho các run còn lại: WDC chỉ chạy G, A, S ở seed 42, 43, 44; không chạy Companies B seed 43/44 (amendment A2 của Companies không thực hiện); hai student cross-encoder (D28) chỉ chạy G, A, S.
 - **Lý do:** Researcher quyết định để giảm số run trên T4 chậm. Kết quả B đã có giữ nguyên: Geo-ER (3 seed, L4), Companies (seed 42, RTX PRO 6000), WDC (seed 42, V100, lịch sử).
 - **Hệ quả:** So sánh S với B chỉ có trên Geo-ER (3 seed) và Companies (1 seed); không có trên WDC mới và trên hai cross-encoder.
+- **Bổ sung 2026-11-30 (WDC seed 42):** Vì không còn nhiều thời gian, WDC không chạy lại seed 42; dùng các run seed 42 đã có (G, A trên V100; S trên T4) và chỉ chạy mới seed 43, 44 trên T4 (6 run). Researcher chấp nhận khác biệt card ở seed 42; khác biệt này được nêu rõ mỗi khi gộp ba seed.
 - **Nguồn:** Trao đổi 2026-11-30.

@@ -206,19 +206,23 @@ points to soft targets as a cheaper, gentler treatment.
   arm and seed. WDC is the development set; Companies and Geo-ER would get the
   frozen method only.
 
-### A7 — 2026-11-25, WDC on one card at three seeds — draft, needs researcher sign-off
+### A7 — 2026-11-25 (revised 2026-11-30), WDC at three seeds — signed off by the researcher 2026-11-30
 
 Supersedes the seeds and GPU lines of A6 (A6's arm S definition is unchanged)
 and records D27 (arm C dropped for now) for WDC.
 
-- **Arms (revised 2026-11-30, D29):** G, A and S, each at seeds 42, 43 and 44
-  (9 runs). B, C and C2 are not run (D27, D29).
-- **One card for all 9 runs (revised 2026-11-30, D29):** NVIDIA T4 (Colab),
-  recorded per run (`EXPECTED_GPU` = the card's exact name). No mixing of cards
-  within WDC.
+- **Arms (revised 2026-11-30, D29):** G, A and S at seeds 43 and 44 (6 new
+  runs). B, C and C2 are not run (D27, D29). **Seed 42 is not rerun** (researcher,
+  2026-11-30, time): the existing seed-42 runs are used — G and A on the V100
+  (2026-10-26/27), S on a T4 (2026-11-12, same recipe). The researcher accepts the
+  card difference at seed 42; it is disclosed wherever the three seeds are pooled.
+- **Card (revised 2026-11-30, D29):** the 6 new runs (seeds 43, 44) on the NVIDIA
+  T4 (Colab), recorded per run (`EXPECTED_GPU` = the card's exact name). Seed 42
+  stays mixed (V100 for G and A, T4 for S), see above.
 - **Sessions:** split as needed because Colab sessions disconnect (e.g. one seed
   or one arm per session); the split does not change the recipe.
-- **Historical runs:** the earlier seed-42 runs (A, B, C, G on the V100; S on a
-  T4, 2026-11-12) stay as reported and are not pooled with these runs.
+- **Seed-42 runs:** A and G (V100) and S (T4, 2026-11-12) are pooled with seeds
+  43 and 44, with the card difference disclosed; B and C (V100) stay as historical
+  results.
 - **Recipe, bundles, analysis:** unchanged (section 5; A6; section 6). Paired
   bootstrap pooled over seeds plus per-seed McNemar, as for Companies and Geo-ER.
