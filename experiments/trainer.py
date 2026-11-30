@@ -1,8 +1,13 @@
 """Training loop with optional W&B logging for Hugging Face ER students."""
 
+import json
 import math
+import os
+import random
+import shutil
 from typing import Callable, Optional, Dict, List
 from pathlib import Path
+import numpy as np
 import torch
 from torch.optim import AdamW
 from torch.utils.data import DataLoader
@@ -107,6 +112,161 @@ class Trainer:
         self.best_macro_f1 = float("-inf")
         self.best_same_f1 = float("-inf")
         self.best_decision_threshold: float | None = None
+        self.best_epoch: int | None = None
+        # Epochs after which a run was resumed (empty for an uninterrupted run).
+        self.resumed_after_epochs: list[int] = []
+
+    # ------------------------------------------------------------------
+    # Resume support: one resume point per finished epoch.
+    # ------------------------------------------------------------------
+    RESUME_DIRNAME = "resume"
+    RESUME_STATE = "state.pt"
+    RESUME_JSON = "resume_state.json"
+
+    def _best_paths(self, save_dir: Path) -> tuple[Path, Path]:
+        return save_dir / getattr(self, "best_checkpoint_name", "best_model"), save_dir / THRESHOLD_FILENAME
+
+    def _trainable_state(self) -> dict:
+        named_parameters = getattr(self.model, "named_parameters", None)
+        if named_parameters is None:
+            return {}
+        return {
+            name: parameter.detach().cpu().clone()
+            for name, parameter in named_parameters()
+            if parameter.requires_grad
+        }
+
+    @staticmethod
+    def _rng_state() -> dict:
+        state = {
+            "python": random.getstate(),
+            "numpy": np.random.get_state(),
+            "torch": torch.get_rng_state(),
+        }
+        if torch.cuda.is_available():
+            state["cuda"] = torch.cuda.get_rng_state_all()
+        return state
+
+    @staticmethod
+    def _set_rng_state(state: dict) -> None:
+        random.setstate(state["python"])
+        np.random.set_state(state["numpy"])
+        torch.set_rng_state(state["torch"])
+        if "cuda" in state and torch.cuda.is_available():
+            torch.cuda.set_rng_state_all(state["cuda"])
+
+    def save_resume_state(
+        self,
+        save_dir: Path,
+        epoch: int,
+        num_epochs: int,
+        history: dict,
+        patience_counter: int,
+        finished: bool,
+    ) -> None:
+        """Write the resume point for a finished epoch atomically, then drop the
+        previous best checkpoint kept during the swap."""
+        resume_dir = save_dir / self.RESUME_DIRNAME
+        resume_dir.mkdir(parents=True, exist_ok=True)
+        counters = {
+            "last_completed_epoch": epoch,
+            "num_epochs": num_epochs,
+            "finished": finished,
+            "patience_counter": patience_counter,
+            "global_step": getattr(self, "global_step", 0),
+            "best_epoch": getattr(self, "best_epoch", None),
+            "best_val_loss": None if math.isinf(self.best_val_loss) else self.best_val_loss,
+            "best_macro_f1": None if math.isinf(self.best_macro_f1) else self.best_macro_f1,
+            "best_same_f1": None if math.isinf(self.best_same_f1) else self.best_same_f1,
+            "best_decision_threshold": getattr(self, "best_decision_threshold", None),
+            "unfrozen_encoder_layers": getattr(self, "unfrozen_encoder_layers", 0),
+            "resumed_after_epochs": list(getattr(self, "resumed_after_epochs", [])),
+        }
+        optimizer = getattr(self, "optimizer", None)
+        scheduler = getattr(self, "scheduler", None)
+        grad_scaler = getattr(self, "grad_scaler", None)
+        payload = {
+            "counters": counters,
+            "history": history,
+            "trainable": self._trainable_state(),
+            "optimizer": None if optimizer is None else optimizer.state_dict(),
+            "scheduler": None if scheduler is None else scheduler.state_dict(),
+            "grad_scaler": None if grad_scaler is None else grad_scaler.state_dict(),
+            "rng": self._rng_state(),
+        }
+        temporary = resume_dir / (self.RESUME_STATE + ".tmp")
+        torch.save(payload, temporary)
+        os.replace(temporary, resume_dir / self.RESUME_STATE)
+        temporary_json = resume_dir / (self.RESUME_JSON + ".tmp")
+        temporary_json.write_text(json.dumps(counters, indent=2), encoding="utf-8")
+        os.replace(temporary_json, resume_dir / self.RESUME_JSON)
+        best_dir, threshold_path = self._best_paths(save_dir)
+        for previous in (Path(str(best_dir) + ".prev"), Path(str(threshold_path) + ".prev")):
+            if previous.is_dir():
+                shutil.rmtree(previous)
+            elif previous.exists():
+                previous.unlink()
+
+    def _restore_previous_best(self, save_dir: Path) -> None:
+        """A crash between saving a new best checkpoint and its resume point leaves
+        the previous best as *.prev: put it back, since that epoch will be rerun."""
+        best_dir, threshold_path = self._best_paths(save_dir)
+        previous_dir = Path(str(best_dir) + ".prev")
+        previous_threshold = Path(str(threshold_path) + ".prev")
+        if previous_dir.exists():
+            if best_dir.exists():
+                shutil.rmtree(best_dir)
+            os.replace(previous_dir, best_dir)
+        if previous_threshold.exists():
+            os.replace(previous_threshold, threshold_path)
+
+    def load_resume_state(self, save_dir: Path) -> dict | None:
+        """Restore the last finished epoch. Returns its counters and history, or
+        None when no resume point exists (the run then starts from epoch 1)."""
+        self._restore_previous_best(save_dir)
+        state_path = save_dir / self.RESUME_DIRNAME / self.RESUME_STATE
+        if not state_path.exists():
+            best_dir, threshold_path = self._best_paths(save_dir)
+            # A best checkpoint without a resume point comes from an epoch 1 that never
+            # finished; it will be produced again.
+            if best_dir.exists():
+                shutil.rmtree(best_dir)
+            if threshold_path.exists():
+                threshold_path.unlink()
+            return None
+        payload = torch.load(state_path, map_location="cpu", weights_only=False)
+        counters = payload["counters"]
+        if (
+            self.unfreeze_after_epoch is not None
+            and counters["last_completed_epoch"] >= self.unfreeze_after_epoch + 1
+            and counters["unfrozen_encoder_layers"]
+        ):
+            if self.unfreeze_callback is None:
+                raise ValueError("unfreeze_after_epoch requires an unfreeze_callback")
+            self.unfrozen_encoder_layers = self.unfreeze_callback()
+        parameters = dict(self.model.named_parameters())
+        missing = set(payload["trainable"]) - set(parameters)
+        if missing:
+            raise ValueError(f"resume state has parameters the model lacks: {sorted(missing)[:5]}")
+        with torch.no_grad():
+            for name, tensor in payload["trainable"].items():
+                parameters[name].copy_(tensor.to(parameters[name].device))
+        self.optimizer.load_state_dict(payload["optimizer"])
+        if self.scheduler is not None and payload["scheduler"] is not None:
+            self.scheduler.load_state_dict(payload["scheduler"])
+        if self.grad_scaler is not None and payload["grad_scaler"] is not None:
+            self.grad_scaler.load_state_dict(payload["grad_scaler"])
+        self._set_rng_state(payload["rng"])
+        self.global_step = counters["global_step"]
+        self.best_epoch = counters["best_epoch"]
+        self.best_val_loss = float("inf") if counters["best_val_loss"] is None else counters["best_val_loss"]
+        self.best_macro_f1 = float("-inf") if counters["best_macro_f1"] is None else counters["best_macro_f1"]
+        self.best_same_f1 = float("-inf") if counters["best_same_f1"] is None else counters["best_same_f1"]
+        self.best_decision_threshold = counters["best_decision_threshold"]
+        self.resumed_after_epochs = list(counters["resumed_after_epochs"])
+        if not counters["finished"]:
+            self.resumed_after_epochs.append(counters["last_completed_epoch"])
+        return {"counters": counters, "history": payload["history"]}
 
     def setup_wandb(self, config: Dict) -> None:
         """Initialize W&B logging."""
@@ -320,6 +480,7 @@ class Trainer:
         num_epochs: int = 10,
         save_dir: str = "checkpoints",
         early_stopping_patience: int = 3,
+        resume: bool = False,
     ) -> Dict[str, List[float]]:
         """
         Full training loop.
@@ -330,6 +491,9 @@ class Trainer:
             num_epochs: Number of epochs to train
             save_dir: Directory to save checkpoints
             early_stopping_patience: Patience for early stopping
+            resume: continue from the last finished epoch saved in
+                ``save_dir/resume`` (a resume point is written after every epoch
+                that has validation)
 
         Returns:
             Dictionary with training history
@@ -346,8 +510,25 @@ class Trainer:
         }
 
         patience_counter = 0
+        start_epoch = 1
+        resume_point = save_dir / self.RESUME_DIRNAME / self.RESUME_STATE
+        if resume:
+            restored = self.load_resume_state(save_dir)
+            if restored is not None:
+                counters = restored["counters"]
+                if counters["num_epochs"] != num_epochs:
+                    raise ValueError("num_epochs differs from the run being resumed")
+                history = restored["history"]
+                patience_counter = counters["patience_counter"]
+                start_epoch = counters["last_completed_epoch"] + 1
+                print(f"Resuming after epoch {counters['last_completed_epoch']} "
+                      f"(best epoch {counters['best_epoch']}, finished={counters['finished']})")
+                if counters["finished"]:
+                    start_epoch = num_epochs + 1
+        elif resume_point.exists():
+            raise FileExistsError(f"{save_dir} already has a resume point; pass resume=True to continue it")
 
-        for epoch in range(1, num_epochs + 1):
+        for epoch in range(start_epoch, num_epochs + 1):
             print(f"\n{'=' * 50}")
             print(f"Epoch {epoch}/{num_epochs}")
             print(f"{'=' * 50}")
@@ -409,14 +590,20 @@ class Trainer:
                         self.best_macro_f1 = macro_f1
                         self.best_same_f1 = same_f1
                         self.best_decision_threshold = decision_threshold
+                    self.best_epoch = epoch
                     patience_counter = 0
 
-                    # Save best model
-                    checkpoint_path = save_dir / getattr(
-                        self,
-                        "best_checkpoint_name",
-                        "best_model",
-                    )
+                    # Save best model; keep the previous best as *.prev until this
+                    # epoch's resume point is written.
+                    checkpoint_path, threshold_path = self._best_paths(save_dir)
+                    for current in (checkpoint_path, threshold_path):
+                        previous = Path(str(current) + ".prev")
+                        if current.exists() and not previous.exists():
+                            os.replace(current, previous)
+                        elif current.is_dir():
+                            shutil.rmtree(current)
+                        elif current.exists():
+                            current.unlink()
                     self.model.save_pretrained(checkpoint_path)
                     self.tokenizer.save_pretrained(checkpoint_path)
                     if isinstance(evaluation, dict):
@@ -437,8 +624,15 @@ class Trainer:
                 else:
                     patience_counter += 1
 
+                stop = patience_counter >= early_stopping_patience
+                self.save_resume_state(
+                    save_dir, epoch, num_epochs, history, patience_counter,
+                    finished=stop or epoch == num_epochs,
+                )
+                print(f"Resume point saved: epoch {epoch} finished")
+
                 # Early stopping
-                if patience_counter >= early_stopping_patience:
+                if stop:
                     print(f"Early stopping triggered after {epoch} epochs")
                     break
             else:

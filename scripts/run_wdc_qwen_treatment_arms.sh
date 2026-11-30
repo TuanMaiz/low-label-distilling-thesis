@@ -10,7 +10,7 @@ cd "${repo_root}"
 
 usage() {
   echo "Usage: bash $0 <setup|preflight|plan|train|evaluate|evaluate-test|package-results> <A|B|C|C2|S|G> [--confirm-...]" >&2
-  echo "Env: PYTHON, OUTPUT_ROOT, SEED (default 42), PRECISION (default fp16), EXPECTED_GPU (default 'Tesla V100-SXM2-32GB')," >&2
+  echo "Env: PYTHON, OUTPUT_ROOT, SEED (default 42), PRECISION (default fp16), EXPECTED_GPU (default 'Tesla V100-SXM2-32GB'), RESUME=1 (continue train)," >&2
   echo "     PACKAGE_WEIGHTS=none|adapter|all (default adapter)." >&2
   exit 1
 }
@@ -200,13 +200,24 @@ PREFLIGHT_PY
     ;;
   train)
     confirmation=--confirm-full-training; require_confirmation "$@"
-    if [[ -e "${RUN_DIR}" ]]; then
-      echo "Refusing to replace an existing run directory: ${RUN_DIR}" >&2; exit 1
+    if [[ "${RESUME:-0}" == 1 ]]; then
+      # Continue from the last finished epoch saved in run/resume (no-op when the run already finished).
+      if [[ -f "${RUN_DIR}/training_summary.json" ]]; then
+        echo "Training already finished: ${RUN_DIR}"; exit 0
+      fi
+      check_preflight
+      mkdir -p "${LOGS}"
+      show_cmd "${train_cmd[@]}" --resume
+      "${train_cmd[@]}" --resume 2>&1 | tee -a "${LOGS}/train.log"
+    else
+      if [[ -e "${RUN_DIR}" ]]; then
+        echo "Refusing to replace an existing run directory: ${RUN_DIR} (set RESUME=1 to continue it)" >&2; exit 1
+      fi
+      check_preflight
+      mkdir -p "${LOGS}"
+      show_cmd "${train_cmd[@]}"
+      "${train_cmd[@]}" 2>&1 | tee "${LOGS}/train.log"
     fi
-    check_preflight
-    mkdir -p "${LOGS}"
-    show_cmd "${train_cmd[@]}"
-    "${train_cmd[@]}" 2>&1 | tee "${LOGS}/train.log"
     ;;
   evaluate)
     confirmation=--confirm-validation; require_confirmation "$@"

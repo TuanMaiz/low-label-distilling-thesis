@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import shutil
 import json
 import math
 import random
@@ -134,6 +135,7 @@ def train_configured_student(
     classifier_encoder_learning_rate: float = 1e-5,
     classifier_unfreeze_last_n_layers: int = 4,
     gradient_accumulation_steps: int = 1,
+    resume: bool = False,
 ) -> dict:
     training_action_started = time.perf_counter()
     config = load_student_config(student_config)
@@ -242,12 +244,17 @@ def train_configured_student(
         num_epochs=num_epochs,
         save_dir=str(output_dir),
         early_stopping_patience=early_stopping_patience,
+        resume=resume,
     )
     if training_device.type == "cuda":
         torch.cuda.synchronize(training_device)
     training_wall_seconds = time.perf_counter() - training_started
     checkpoint_manifest = None
     if config.architecture == "generative_reranker":
+        merged_dir = output_dir / "best_model"
+        if resume and merged_dir.exists() and not (output_dir / "training_summary.json").exists():
+            # A previous attempt died during merging; the merge is deterministic, redo it.
+            shutil.rmtree(merged_dir)
         checkpoint_manifest = finalize_lora_checkpoint(
             config,
             model,
@@ -358,6 +365,8 @@ def train_configured_student(
             "excluding summary serialization"
         ),
         "completed_epochs": len(history["train_loss"]),
+        "best_epoch": trainer.best_epoch,
+        "resumed_after_epochs": trainer.resumed_after_epochs,
         "optimizer_steps": trainer.global_step,
         "planned_optimizer_steps": total_training_steps,
         "history": history,
@@ -398,6 +407,8 @@ def main() -> None:
     parser.add_argument("--classifier-encoder-learning-rate", type=float, default=1e-5)
     parser.add_argument("--classifier-unfreeze-last-n-layers", type=int, default=4)
     parser.add_argument("--gradient-accumulation-steps", type=int, default=1)
+    parser.add_argument("--resume", action="store_true",
+                        help="continue from the last finished epoch in OUTPUT_DIR/resume")
     args = parser.parse_args()
     summary = train_configured_student(
         student_config=args.student_config,
@@ -423,6 +434,7 @@ def main() -> None:
         classifier_encoder_learning_rate=args.classifier_encoder_learning_rate,
         classifier_unfreeze_last_n_layers=args.classifier_unfreeze_last_n_layers,
         gradient_accumulation_steps=args.gradient_accumulation_steps,
+        resume=args.resume,
     )
     print(json.dumps(summary, indent=2, ensure_ascii=False))
 
