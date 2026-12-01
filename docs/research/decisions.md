@@ -1,6 +1,6 @@
 # Các quyết định đã bàn và đã chốt
 
-Ngày tổng hợp: 2026-10-19; cập nhật D18–D21 ngày 2026-10-22, D22 ngày 2026-10-24, D23 ngày 2026-10-28, D24 ngày 2026-11-04, D25 ngày 2026-11-06, D26 ngày 2026-11-12 (sửa 2026-11-14), D27–D28 ngày 2026-11-25, D29 ngày 2026-11-30. Bản này ghi lại trao đổi hiện có và các nhật ký trong repo; không thay thế giao thức thí nghiệm hoặc cấp quyền chạy thêm. Ngày dưới đây là ngày quyết định nếu có căn cứ; ngày không chắc được đánh dấu `[CẦN XÁC NHẬN]`.
+Ngày tổng hợp: 2026-10-19; cập nhật D18–D21 ngày 2026-10-22, D22 ngày 2026-10-24, D23 ngày 2026-10-28, D24 ngày 2026-11-04, D25 ngày 2026-11-06, D26 ngày 2026-11-12 (sửa 2026-11-14), D27–D28 ngày 2026-11-25, D29 ngày 2026-11-30, D30 ngày 2026-12-01. Bản này ghi lại trao đổi hiện có và các nhật ký trong repo; không thay thế giao thức thí nghiệm hoặc cấp quyền chạy thêm. Ngày dưới đây là ngày quyết định nếu có căn cứ; ngày không chắc được đánh dấu `[CẦN XÁC NHẬN]`.
 
 Các đề nghị của assistant chưa được researcher chốt được đặt trong [ideas.md](ideas.md). Vấn đề chưa giải quyết nằm trong [open-questions.md](open-questions.md). Không tự điền lý do hay phương án bị loại nếu lịch sử không ghi nhận.
 
@@ -265,3 +265,12 @@ Các đề nghị của assistant chưa được researcher chốt được đ�
 - **Hệ quả:** So sánh S với B chỉ có trên Geo-ER (3 seed) và Companies (1 seed); không có trên WDC mới và trên hai cross-encoder.
 - **Bổ sung 2026-11-30 (WDC seed 42):** Vì không còn nhiều thời gian, WDC không chạy lại seed 42; dùng các run seed 42 đã có (G, A trên V100; S trên T4) và chỉ chạy mới seed 43, 44 trên T4 (6 run). Researcher chấp nhận khác biệt card ở seed 42; khác biệt này được nêu rõ mỗi khi gộp ba seed.
 - **Nguồn:** Trao đổi 2026-11-30.
+
+## D30 — Giới hạn 512 token cho cross-encoder: cắt description WDC còn 128 token mỗi record; reranker giữ nguyên
+
+- **Ngày:** 2026-12-01.
+- **Quyết định:** RoBERTa-base và DeBERTa-v3-base (D28) đọc tối đa 512 token. Với WDC, trước khi token hóa, description của **mỗi record** được cắt còn **128 token đầu**; các trường khác (title, brand, price, priceCurrency) giữ nguyên; hai record đưa vào như hai đoạn riêng, `longest_first` chỉ làm lưới an toàn. Companies và Geo-ER không cắt gì. **Qwen3-Reranker không huấn luyện lại** và giữ input đầy đủ (tối đa 4.096 token); khác biệt input giữa các student được nêu rõ trong luận văn.
+- **Lý do:** Đo bằng tokenizer Qwen (proxy, Hugging Face bị chặn trong phiên này): WDC train có 13,8% cặp > 512 token (val 11,4%, test 18,3%); description chiếm 77% token các trường. Cắt description còn 128 token/record đưa số cặp > 512 về 0 ở cả ba split; Companies (tối đa 181) và Geo-ER (tối đa 193) không vượt. Theo thực hành của nhóm Mannheim: JointBERT giới hạn độ dài từng thuộc tính (2× trung vị) cho giới hạn 512 (PVLDB 2021); Intermediate training giới hạn description 100 từ (DI2KG 2020); EDBT 2025 bỏ hẳn description cho WDC Products. Researcher không muốn huấn luyện lại Qwen.
+- **Phải báo cáo:** tỉ lệ record bị cắt description và số token bị bỏ, theo dataset và tokenizer; đo lại bằng tokenizer thật của RoBERTa/DeBERTa trước khi chạy.
+- **Phương án đã loại:** Áp dụng cắt cho cả reranker (cần huấn luyện lại); cắt thuần bằng tokenizer (có thể mất trường quan trọng); tóm tắt TF-IDF kiểu Ditto (nhóm WDC thấy làm giảm điểm trên WDC Products).
+- **Nguồn:** Trao đổi 2026-11-30 và 2026-12-01; báo cáo research 2026-11-30; `outputs/pair-lengths.png` (bản proxy).
