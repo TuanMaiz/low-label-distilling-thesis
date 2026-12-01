@@ -399,7 +399,13 @@ def main(argv: list[str] | None = None) -> None:
     runner = Runner(device=args.device, dry_run=dry, precision=args.precision)
     root = job_root(args.output_root, args.dataset, args.student)
     if not dry and args.action != "build-s":
-        check_runtime(root, runtime_identity(args.device), args.expected_gpu)
+        # Arms G/A/S of one student x dataset are compared, so they share one GPU model (root/runtime.json).
+        # OOF only selects pairs and is not compared, so it may run on another card (oof/runtime.json).
+        identity = runtime_identity(args.device)
+        if args.action in ("pipeline", "oof"):
+            check_runtime(root / "oof", identity, args.expected_gpu)
+        if args.action in ("pipeline", "arm"):
+            check_runtime(root, identity, args.expected_gpu)
 
     if args.action in ("pipeline", "plan", "oof"):
         oof_root = step_oof(runner, args.output_root, args.dataset, args.student)

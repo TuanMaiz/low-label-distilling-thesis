@@ -37,13 +37,16 @@ D29 (arms G, A, S only), D30 (WDC description cap 128 tokens, cross-encoders onl
 - Bundle: `<dataset>/refinement/soft-target-S-<student>/`; its manifest names the student; builder refuses
   OOF predictions from another student.
 
-## Hardware (TO DECIDE before signing)
+## Hardware (decided 2026-12-01)
 
-- One GPU model and one PyTorch version per student × dataset (D26, same-card rule); the runner records
-  `runtime.json` per job and refuses a different GPU or PyTorch.
-- Option 1: Colab T4 (D29). Option 2: vast.ai, a single GPU model for all instances of a job.
-- **Private data (Companies, Geo-ER):** datacenter hosts only on vast.ai; individual hosts only for WDC.
-  Data deleted from the instance when the job is downloaded.
+- Provider and GPU model: whichever is available first (Colab or vast.ai); not fixed in advance.
+- **Same-card rule (D26), per student × dataset:** arms G, A, S at all three seeds run on one GPU
+  model and one PyTorch version. The runner records `runtime.json` and refuses a different card;
+  the GPU name is checked again in every downloaded zip. Different jobs may use different cards.
+- OOF only selects pairs and is not compared, so it may run on another card (`oof/runtime.json`).
+- Precision is fixed per student (RoBERTa fp16, DeBERTa fp32), whatever the card.
+- **Private data (Companies, Geo-ER):** datacenter hosts only; the instance is destroyed after the
+  results are downloaded. WDC may also run on individual hosts.
 
 ## Rules
 
@@ -55,6 +58,6 @@ D29 (arms G, A, S only), D30 (WDC description cap 128 tokens, cross-encoders onl
 ## Sign-off
 
 - [ ] Recipe above
-- [ ] Hardware option and GPU model: ______
-- [ ] Private-data rule on vast.ai
+- [x] Hardware: first available provider; one GPU model per student × dataset for the arms (2026-12-01)
+- [x] Private data: datacenter hosts, instance destroyed after download (2026-12-01)
 - Signed: ______ date: ______
