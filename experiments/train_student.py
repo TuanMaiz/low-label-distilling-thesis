@@ -87,6 +87,17 @@ def _load_model_and_datasets(
             max_input_length,
         )
         return tokenizer, model, train_dataset, validation_dataset, None
+    if config.architecture == "cross_encoder":
+        from models.cross_encoder_student import (
+            CrossEncoderCollator,
+            CrossEncoderDataset,
+            load_cross_encoder,
+        )
+
+        tokenizer, model = load_cross_encoder(config)
+        train_dataset = CrossEncoderDataset(train_rows, tokenizer, config, max_input_length)
+        validation_dataset = CrossEncoderDataset(validation_rows, tokenizer, config, max_input_length)
+        return tokenizer, model, train_dataset, validation_dataset, CrossEncoderCollator(tokenizer)
     if config.architecture == "generative_reranker":
         tokenizer, model = load_reranker_for_training(config)
         train_dataset = ERGenerativeRerankerDataset(
@@ -191,7 +202,7 @@ def train_configured_student(
             model,
             classifier_unfreeze_last_n_layers,
         )
-    elif config.architecture == "generative_reranker":
+    elif config.architecture in {"generative_reranker", "cross_encoder"}:
         checkpoint_metric = "macro_f1"
 
     if gradient_accumulation_steps <= 0:
@@ -336,7 +347,7 @@ def train_configured_student(
         "reranker_instruction": config.reranker_instruction,
         "reranker_positive_token": config.reranker_positive_token,
         "reranker_negative_token": config.reranker_negative_token,
-        "fine_tuning_method": config.fine_tuning_method,
+        "fine_tuning_method": config.fine_tuning_method or ("full" if config.architecture == "cross_encoder" else None),
         "lora_rank": config.lora_rank,
         "lora_alpha": config.lora_alpha,
         "lora_dropout": config.lora_dropout,
@@ -365,6 +376,16 @@ def train_configured_student(
             "excluding summary serialization"
         ),
         "completed_epochs": len(history["train_loss"]),
+        "truncation": (
+            {
+                "train": train_dataset.stats.to_dict(),
+                "validation": validation_dataset.stats.to_dict(),
+                "field_token_caps": dict(config.field_token_caps or {}),
+                "max_input_length": max_input_length,
+            }
+            if config.architecture == "cross_encoder"
+            else None
+        ),
         "best_epoch": trainer.best_epoch,
         "resumed_after_epochs": trainer.resumed_after_epochs,
         "optimizer_steps": trainer.global_step,

@@ -13,11 +13,13 @@ StudentArchitecture = Literal[
     "seq2seq",
     "sequence_classification",
     "generative_reranker",
+    "cross_encoder",
 ]
 SUPPORTED_ARCHITECTURES = {
     "seq2seq",
     "sequence_classification",
     "generative_reranker",
+    "cross_encoder",
 }
 _STUDENT_ID_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _EXPECTED_LABELS = {"non-match", "match"}
@@ -54,6 +56,8 @@ class StudentConfig:
     lora_dropout: float | None = None
     lora_target_modules: tuple[str, ...] | None = None
     gradient_checkpointing: bool = False
+    # cross_encoder only (D30): per-record token cap for named field values.
+    field_token_caps: dict[str, int] | None = None
 
     @property
     def id_to_label(self) -> dict[int, str]:
@@ -87,6 +91,7 @@ def load_student_config(path: Path) -> StudentConfig:
         "max_input_length",
         "input_truncation",
         "model_revision",
+        "field_token_caps",
         *_RERANKER_REQUIRED_FIELDS,
     }
     extra = sorted(payload.keys() - required - optional)
@@ -106,6 +111,7 @@ def load_student_config(path: Path) -> StudentConfig:
         "seq2seq": 512,
         "sequence_classification": 2400,
         "generative_reranker": 4096,
+        "cross_encoder": 512,
     }.get(architecture, 512)
     max_input_length = payload.get(
         "max_input_length",
@@ -113,7 +119,7 @@ def load_student_config(path: Path) -> StudentConfig:
     )
     input_truncation = payload.get(
         "input_truncation",
-        architecture == "seq2seq",
+        architecture in {"seq2seq", "cross_encoder"},
     )
 
     if not isinstance(student_id, str) or not _STUDENT_ID_PATTERN.fullmatch(student_id):
@@ -133,6 +139,8 @@ def load_student_config(path: Path) -> StudentConfig:
         raise ValueError("tokenizer_use_fast must be a boolean")
     if architecture == "sequence_classification" and num_labels != 2:
         raise ValueError("sequence_classification students require num_labels=2")
+    if architecture == "cross_encoder" and num_labels != 2:
+        raise ValueError("cross_encoder students require num_labels=2")
     if architecture == "generative_reranker" and num_labels != 2:
         raise ValueError("generative_reranker students require num_labels=2")
     if architecture == "seq2seq" and num_labels is not None:
@@ -149,6 +157,21 @@ def load_student_config(path: Path) -> StudentConfig:
         raise ValueError("input_truncation must be a boolean")
     if architecture in {"sequence_classification", "generative_reranker"} and input_truncation:
         raise ValueError(f"{architecture} students require input_truncation=false")
+    if architecture == "cross_encoder":
+        if not input_truncation:
+            raise ValueError("cross_encoder students require input_truncation=true (D30)")
+        if max_input_length > 512:
+            raise ValueError("cross_encoder students accept at most 512 tokens")
+    field_token_caps = payload.get("field_token_caps")
+    if field_token_caps is not None:
+        if architecture != "cross_encoder":
+            raise ValueError("field_token_caps is only supported for cross_encoder students")
+        if (
+            not isinstance(field_token_caps, dict)
+            or any(not isinstance(k, str) or not k for k in field_token_caps)
+            or any(not isinstance(v, int) or isinstance(v, bool) or v <= 0 for v in field_token_caps.values())
+        ):
+            raise ValueError("field_token_caps must map field names to positive integers")
 
     reranker_values = {
         field: payload.get(field)
@@ -232,6 +255,7 @@ def load_student_config(path: Path) -> StudentConfig:
             else None
         ),
         gradient_checkpointing=bool(reranker_values["gradient_checkpointing"]),
+        field_token_caps=dict(field_token_caps) if field_token_caps else None,
     )
 
 

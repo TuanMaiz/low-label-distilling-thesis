@@ -1,0 +1,213 @@
+"""Cross-encoder students (D28): RoBERTa-base and DeBERTa-v3-base with a 2-class head.
+
+Differences from the legacy ``sequence_classification`` path (ModernBERT, July 2026):
+
+* **Loss computed here, not by Hugging Face.** The classifier is called without
+  labels; ``F.cross_entropy(logits, targets)`` accepts class IDs and class-probability
+  rows alike, so hard labels and soft targets (arm S) use the same 2-class
+  cross-entropy as the generative reranker. (HF would switch to multi-label BCE for
+  float labels.)
+* **512-token budget with a per-record field cap (D30).** Before tokenization, the
+  value of each capped field (WDC: ``description`` at 128 tokens) is cut to its first
+  N tokens in each record; the two records go in as two segments with
+  ``longest_first`` truncation as a safety net, so record B is never dropped.
+  Truncation statistics are recorded per dataset.
+* **Dynamic padding** per batch instead of padding every pair to a fixed length.
+* **Full fine-tuning**: every parameter trainable from the start (the optimizer is
+  built by the caller with one learning rate).
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from types import SimpleNamespace
+
+from models.classification_student import split_serialized_pair
+from models.generative_reranker_student import soft_target_label
+from models.student_config import StudentConfig
+
+FIELD_LINE = re.compile(r"^(- )([^:\n]+)(: )(.*)$")
+
+
+@dataclass
+class TruncationStats:
+    """Counts reported per dataset (D30)."""
+
+    pairs: int = 0
+    records: int = 0
+    capped_values: dict[str, int] = field(default_factory=dict)
+    removed_value_tokens: dict[str, int] = field(default_factory=dict)
+    pairs_over_limit_after_caps: int = 0
+    longest_pair_after_caps: int = 0
+
+    def to_dict(self) -> dict:
+        return {
+            "pairs": self.pairs,
+            "records": self.records,
+            "capped_values": dict(self.capped_values),
+            "capped_value_share_of_records": {
+                name: count / self.records if self.records else 0.0
+                for name, count in self.capped_values.items()
+            },
+            "removed_value_tokens": dict(self.removed_value_tokens),
+            "pairs_over_limit_after_caps": self.pairs_over_limit_after_caps,
+            "longest_pair_after_caps": self.longest_pair_after_caps,
+        }
+
+
+def cap_record_fields(record: str, tokenizer, caps: dict[str, int], stats: TruncationStats | None = None) -> str:
+    """Cut the value of each capped ``- field: value`` line to its first N tokens."""
+    if not caps:
+        return record
+    lines = record.split("\n")
+    for index, line in enumerate(lines):
+        match = FIELD_LINE.match(line)
+        if not match or match.group(2) not in caps:
+            continue
+        name, value = match.group(2), match.group(4)
+        if value == "<missing>":
+            continue
+        tokens = tokenizer.tokenize(value)
+        cap = caps[name]
+        if len(tokens) <= cap:
+            continue
+        kept = tokenizer.convert_tokens_to_string(tokens[:cap]).strip()
+        lines[index] = f"{match.group(1)}{name}{match.group(3)}{kept}"
+        if stats is not None:
+            stats.capped_values[name] = stats.capped_values.get(name, 0) + 1
+            stats.removed_value_tokens[name] = stats.removed_value_tokens.get(name, 0) + len(tokens) - cap
+    return "\n".join(lines)
+
+
+def encode_pairs(rows: list[dict], tokenizer, max_input_length: int, caps: dict[str, int]):
+    """Token IDs per pair (no padding) plus truncation statistics."""
+    stats = TruncationStats()
+    encoded = []
+    for row in rows:
+        record_a, record_b = split_serialized_pair(str(row["input_text"]))
+        record_a = cap_record_fields(record_a, tokenizer, caps, stats)
+        record_b = cap_record_fields(record_b, tokenizer, caps, stats)
+        full_length = len(tokenizer(record_a, record_b, truncation=False)["input_ids"])
+        stats.pairs += 1
+        stats.records += 2
+        stats.longest_pair_after_caps = max(stats.longest_pair_after_caps, full_length)
+        if full_length > max_input_length:
+            stats.pairs_over_limit_after_caps += 1
+        encoded.append(tokenizer(record_a, record_b, truncation="longest_first", max_length=max_input_length))
+    return encoded, stats
+
+
+def _hard_label(row: dict, label_to_id: dict[str, int]) -> int:
+    from models.classification_student import target_label
+
+    return target_label(row, label_to_id)
+
+
+class CrossEncoderDataset:
+    """Pairs for training/validation: token IDs plus a hard label or a soft target."""
+
+    def __init__(self, rows: list[dict], tokenizer, config: StudentConfig, max_input_length: int | None = None):
+        self.rows = rows
+        self.max_input_length = max_input_length or config.max_input_length
+        self.encoded, self.stats = encode_pairs(rows, tokenizer, self.max_input_length, dict(config.field_token_caps or {}))
+        self.labels = []
+        for row in rows:
+            soft = soft_target_label(row, config.label_to_id)
+            self.labels.append(soft if soft is not None else _hard_label(row, config.label_to_id))
+
+    def __len__(self) -> int:
+        return len(self.rows)
+
+    def __getitem__(self, index: int) -> dict:
+        item = {key: list(value) for key, value in self.encoded[index].items() if key in ("input_ids", "attention_mask")}
+        item["labels"] = self.labels[index]
+        return item
+
+
+class CrossEncoderPredictionDataset(CrossEncoderDataset):
+    """Same encoding as training; labels are ignored for prediction."""
+
+    def __init__(self, rows: list[dict], tokenizer, config: StudentConfig, max_input_length: int | None = None):
+        self.rows = rows
+        self.max_input_length = max_input_length or config.max_input_length
+        self.encoded, self.stats = encode_pairs(rows, tokenizer, self.max_input_length, dict(config.field_token_caps or {}))
+        self.labels = [0] * len(rows)
+
+    def __getitem__(self, index: int) -> dict:
+        return {key: list(value) for key, value in self.encoded[index].items() if key in ("input_ids", "attention_mask")}
+
+
+class CrossEncoderCollator:
+    """Pad each batch to its own longest pair; soft targets make float [N, 2] labels."""
+
+    def __init__(self, tokenizer) -> None:
+        self.tokenizer = tokenizer
+
+    def __call__(self, features: list[dict]) -> dict:
+        import torch
+
+        labels = [feature["labels"] for feature in features] if "labels" in features[0] else None
+        batch = self.tokenizer.pad(
+            [{"input_ids": f["input_ids"], "attention_mask": f["attention_mask"]} for f in features],
+            padding=True,
+            return_tensors="pt",
+        )
+        if labels is not None:
+            if any(isinstance(label, list) for label in labels):
+                rows = []
+                for label in labels:
+                    if isinstance(label, list):
+                        rows.append(label)
+                    else:
+                        one_hot = [0.0, 0.0]
+                        one_hot[int(label)] = 1.0
+                        rows.append(one_hot)
+                batch["labels"] = torch.tensor(rows, dtype=torch.float32)
+            else:
+                batch["labels"] = torch.tensor(labels, dtype=torch.long)
+        return batch
+
+
+def _module():
+    import torch
+    from torch import nn
+    import torch.nn.functional as F
+
+    class CrossEncoderClassifier(nn.Module):
+        """Wraps an HF sequence classifier; the loss is computed here (see module doc)."""
+
+        def __init__(self, classifier):
+            super().__init__()
+            self.classifier = classifier
+
+        def forward(self, input_ids, attention_mask, labels=None):
+            logits = self.classifier(input_ids=input_ids, attention_mask=attention_mask).logits
+            loss = None
+            if labels is not None:
+                loss = F.cross_entropy(logits.float(), labels)
+            return SimpleNamespace(loss=loss, logits=logits)
+
+        def save_pretrained(self, path, **kwargs):
+            self.classifier.save_pretrained(path, **kwargs)
+
+    return CrossEncoderClassifier
+
+
+def load_cross_encoder(config: StudentConfig, checkpoint: str | None = None):
+    """Tokenizer and wrapped classifier, every parameter trainable (full fine-tuning)."""
+    from transformers import AutoModelForSequenceClassification, AutoTokenizer
+
+    source = checkpoint or config.model_name
+    revision = None if checkpoint else config.model_revision
+    tokenizer = AutoTokenizer.from_pretrained(source, use_fast=config.tokenizer_use_fast, revision=revision)
+    classifier = AutoModelForSequenceClassification.from_pretrained(
+        source,
+        num_labels=2,
+        label2id=config.label_to_id,
+        id2label=config.id_to_label,
+        revision=revision,
+    )
+    model = _module()(classifier)
+    for parameter in model.parameters():
+        parameter.requires_grad = True
+    return tokenizer, model

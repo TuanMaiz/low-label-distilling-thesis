@@ -1,0 +1,13 @@
+{
+  "student_id": "roberta-base",
+  "model_name": "FacebookAI/roberta-base",
+  "tokenizer_use_fast": true,
+  "architecture": "cross_encoder",
+  "num_labels": 2,
+  "label_to_id": {
+    "non-match": 0,
+    "match": 1
+  },
+  "max_input_length": 512,
+  "input_truncation": true
+}

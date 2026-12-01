@@ -438,6 +438,95 @@ def rerank_predictions(
     return metrics
 
 
+def cross_encoder_predictions(
+    config,
+    checkpoint: Path,
+    input_path: Path,
+    output_path: Path,
+    batch_size: int = 32,
+    max_input_length: int = 512,
+    device: str | None = None,
+    precision: str = "auto",
+) -> dict:
+    """Evaluate a cross-encoder (D28) with the training-time encoding and field caps (D30)."""
+    import torch
+    from torch.utils.data import DataLoader
+    from tqdm import tqdm
+    from models.cross_encoder_student import (
+        CrossEncoderCollator,
+        CrossEncoderPredictionDataset,
+        load_cross_encoder,
+    )
+    from utils.torch_runtime import autocast_context, resolve_precision
+
+    rows = list(iter_jsonl(input_path))
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    evaluation_started = time.perf_counter()
+    tokenizer, model = load_cross_encoder(config, checkpoint=str(checkpoint))
+    device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+    resolved_precision = resolve_precision(device, precision)
+    model.to(device)
+    model.eval()
+    dataset = CrossEncoderPredictionDataset(rows, tokenizer, config, max_input_length)
+    loader = DataLoader(dataset, batch_size=batch_size, shuffle=False, collate_fn=CrossEncoderCollator(tokenizer))
+    decision_threshold, threshold_source, threshold_payload = load_decision_threshold(checkpoint)
+    match_id, non_match_id = config.label_to_id["match"], config.label_to_id["non-match"]
+
+    predictions: list[dict] = []
+    cursor = 0
+    device_object = torch.device(device)
+    if device_object.type == "cuda":
+        torch.cuda.synchronize(device_object)
+    inference_started = time.perf_counter()
+    with torch.inference_mode(), autocast_context(device, resolved_precision):
+        for batch in tqdm(loader, desc="Classifying"):
+            batch = {key: value.to(device) for key, value in batch.items()}
+            probabilities = torch.softmax(model(**batch).logits.float(), dim=-1)
+            for row_index in range(probabilities.shape[0]):
+                row = rows[cursor]
+                match_probability = float(probabilities[row_index, match_id].item())
+                prediction = int(match_probability >= decision_threshold)
+                predictions.append(
+                    {
+                        "pair_id": row["pair_id"],
+                        "label": row["label"],
+                        "prediction_text": "match" if prediction else "non-match",
+                        "prediction": prediction,
+                        "is_valid": True,
+                        "non_match_probability": float(probabilities[row_index, non_match_id].item()),
+                        "match_probability": match_probability,
+                    }
+                )
+                cursor += 1
+    if device_object.type == "cuda":
+        torch.cuda.synchronize(device_object)
+    inference_seconds = time.perf_counter() - inference_started
+
+    temporary_output_path = output_path.with_suffix(output_path.suffix + ".tmp")
+    with temporary_output_path.open("w", encoding="utf-8") as handle:
+        for row in predictions:
+            handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+    temporary_output_path.replace(output_path)
+
+    metrics = evaluate_prediction_rows(predictions)
+    metrics["predictions"] = str(output_path)
+    metrics["precision"] = resolved_precision
+    metrics.update(inference_timing_metrics(inference_seconds, len(rows)))
+    metrics["evaluation_wall_seconds"] = time.perf_counter() - evaluation_started
+    metrics["inference_device"] = device_object.type
+    metrics["inference_device_name"] = (
+        torch.cuda.get_device_name(device_object) if device_object.type == "cuda" else None
+    )
+    metrics["inference_batch_size"] = batch_size
+    metrics["inference_max_input_length"] = max_input_length
+    metrics["truncation"] = dataset.stats.to_dict()
+    metrics["field_token_caps"] = dict(config.field_token_caps or {})
+    metrics["decision_threshold"] = decision_threshold
+    metrics["decision_threshold_source"] = str(threshold_source)
+    metrics["decision_threshold_selection_metric"] = threshold_payload.get("selection_metric") if threshold_payload else None
+    return metrics
+
+
 def evaluate_prediction_rows(rows: list[dict]) -> dict:
     labels = [_label_from_row(row) for row in rows]
     parsed = [None if row.get("prediction") is None else bool(row["prediction"]) for row in rows]
@@ -511,6 +600,17 @@ def main() -> None:
         resolved_max_input_length = config.max_input_length if config else 512
     if config is not None and config.architecture == "sequence_classification":
         metrics = classify_predictions(
+            config=config,
+            checkpoint=args.checkpoint,
+            input_path=args.input,
+            output_path=args.predictions,
+            batch_size=args.batch_size,
+            max_input_length=resolved_max_input_length,
+            device=args.device,
+            precision=args.precision,
+        )
+    elif config is not None and config.architecture == "cross_encoder":
+        metrics = cross_encoder_predictions(
             config=config,
             checkpoint=args.checkpoint,
             input_path=args.input,
