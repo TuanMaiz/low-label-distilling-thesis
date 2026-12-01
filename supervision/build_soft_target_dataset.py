@@ -31,6 +31,7 @@ import json
 import os
 import tempfile
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 
 from supervision.run_evidence_check_v2 import PROFILES, select_pairs
@@ -89,8 +90,12 @@ def soft_target(teacher_label: int, p_match: float, beta: float = BETA) -> float
 
 
 def render(beta: float = BETA, profile=None, arm_a: Path = ARM_A,
-           contract: str = CONTRACT) -> tuple[dict[str, bytes], dict]:
+           contract: str = CONTRACT, student_id: str | None = None) -> tuple[dict[str, bytes], dict]:
     profile = profile or PROFILES['wdc']
+    if student_id is not None:
+        recorded = json.loads(profile.oof_summary.read_text(encoding='utf-8')).get('student_id')
+        if recorded != student_id:
+            raise ValueError(f'OOF predictions belong to {recorded!r}, not {student_id!r}')
     rows, a_bytes, a_manifest = load_arm_a(arm_a)
     selected, counts = select_pairs(profile)
     by_id = {item['pair_id']: item for item in selected}
@@ -138,6 +143,8 @@ def render(beta: float = BETA, profile=None, arm_a: Path = ARM_A,
         'class_counts': dict(sorted(Counter(r['target_text'] for r in training).items())),
         'train_sha256': _sha(train_bytes), 'decisions_sha256': _sha(decisions_bytes),
     }
+    if student_id is not None:   # per-student bundles (D28); the reranker bundles stay byte-identical
+        manifest['student_id'] = student_id
     manifest_bytes = (json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + '\n').encode('utf-8')
     return {'train.jsonl': train_bytes, 'decisions.csv': decisions_bytes, 'manifest.json': manifest_bytes}, manifest
 
@@ -172,12 +179,31 @@ def dataset_kwargs(name: str) -> dict:
     return dict(output=d['output'], profile=PROFILES[d['profile']], arm_a=d['arm_a'], contract=d['contract'])
 
 
+STUDENT_CONTRACT = 'plans/261201-cross-encoder-students/contract.md (per-student OOF, D28)'
+
+
+def student_kwargs(name: str, student_id: str, oof_dir: Path) -> dict:
+    """Arm S for one cross-encoder student: detection uses that student's own OOF predictions."""
+    d = DATASETS[name]
+    oof_dir = oof_dir if oof_dir.is_absolute() else ROOT / oof_dir
+    profile = replace(PROFILES[d['profile']], oof=oof_dir / 'oof_predictions.csv',
+                      oof_summary=oof_dir / 'oof_summary.json')
+    return dict(output=d['output'].parent / f'soft-target-S-{student_id}', profile=profile, arm_a=d['arm_a'],
+                contract=STUDENT_CONTRACT, student_id=student_id)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('action', choices=['build', 'verify'])
     parser.add_argument('--dataset', choices=sorted(DATASETS), default='wdc')
+    parser.add_argument('--student', help='cross-encoder student id; requires --oof-dir')
+    parser.add_argument('--oof-dir', type=Path, help="folder with the student's oof_predictions.csv")
     args = parser.parse_args()
-    manifest = (build if args.action == 'build' else verify)(**dataset_kwargs(args.dataset))
+    if bool(args.student) != bool(args.oof_dir):
+        parser.error('--student and --oof-dir go together')
+    kwargs = (student_kwargs(args.dataset, args.student, args.oof_dir) if args.student
+              else dataset_kwargs(args.dataset))
+    manifest = (build if args.action == 'build' else verify)(**kwargs)
     print(json.dumps({k: manifest[k] for k in ('arm', 'beta', 'train_rows', 'soft_target_rows',
                                                'soft_target_summary', 'class_counts', 'selection_counts')}, indent=2))
 

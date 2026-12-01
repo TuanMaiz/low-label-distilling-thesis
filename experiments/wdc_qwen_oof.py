@@ -426,7 +426,9 @@ def merge_oof_predictions(
     output_csv: Path,
     output_summary: Path,
     expected_count: int,
+    student_id: str = EXPECTED_STUDENT_ID,
 ) -> dict[str, Any]:
+    """Merge the three held-out fold predictions of one student (per-student OOF, D28)."""
     manifest = validate_committed_oof_directory(oof_dir, expected_count=expected_count)
     assignments = _read_assignments(oof_dir / "fold_assignments.csv")
     predictions_by_id: dict[str, tuple[int, dict[str, Any]]] = {}
@@ -490,7 +492,7 @@ def merge_oof_predictions(
         "schema_version": 1,
         "artifact_type": "wdc_qwen_oof_predictions",
         "dataset_id": manifest["dataset_id"],
-        "student_id": EXPECTED_STUDENT_ID,
+        "student_id": student_id,
         "row_count": len(merged_rows),
         "class_mapping": {"non_match": 0, "match": 1},
         "probability_column_order": [
@@ -522,6 +524,7 @@ def verify_merged_oof_predictions(
     output_csv: Path,
     output_summary: Path,
     expected_count: int,
+    student_id: str = EXPECTED_STUDENT_ID,
 ) -> dict[str, Any]:
     with tempfile.TemporaryDirectory(prefix="verify-oof-merge-") as directory:
         root = Path(directory)
@@ -533,6 +536,7 @@ def verify_merged_oof_predictions(
             output_csv=expected_csv,
             output_summary=expected_summary,
             expected_count=expected_count,
+            student_id=student_id,
         )
         if expected_csv.read_bytes() != output_csv.read_bytes():
             raise ValueError("merged OOF CSV differs from independently rebuilt output")
