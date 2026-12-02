@@ -194,28 +194,45 @@ def _module():
     return CrossEncoderClassifier
 
 
+def _new_modules(missing_keys) -> list[str]:
+    """Top-level modules whose weights are not in the checkpoint (randomly initialized)."""
+    return sorted({key.split(".")[0] for key in missing_keys})
+
+
 def load_cross_encoder(config: StudentConfig, checkpoint: str | None = None):
     """Tokenizer and wrapped classifier.
 
-    Training (no checkpoint): full fine-tuning makes every parameter trainable; LoRA attaches
-    adapters to ``lora_target_modules`` and keeps the 2-class head fully trainable (PEFT
-    SEQ_CLS saves it with the adapter). Evaluation loads the standalone ``best_model``
-    (for LoRA, the adapter merged into the base model by ``finalize_cross_encoder_lora``).
+    Training (no checkpoint): full fine-tuning makes every parameter trainable. LoRA attaches
+    adapters to ``lora_target_modules``; every module the pretrained checkpoint does not
+    provide (randomly initialized: RoBERTa's ``classifier``; DeBERTa's ``pooler`` and
+    ``classifier``) is trained and saved with the adapter (``modules_to_save``), so the merged
+    ``best_model`` is the model that was validated. Evaluation loads the standalone
+    ``best_model`` and refuses a checkpoint with missing weights.
     """
     from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
     source = checkpoint or config.model_name
     revision = None if checkpoint else config.model_revision
     tokenizer = AutoTokenizer.from_pretrained(source, use_fast=config.tokenizer_use_fast, revision=revision)
-    classifier = AutoModelForSequenceClassification.from_pretrained(
+    classifier, info = AutoModelForSequenceClassification.from_pretrained(
         source,
         num_labels=2,
         label2id=config.label_to_id,
         id2label=config.id_to_label,
         revision=revision,
+        output_loading_info=True,
     )
-    if checkpoint is None and config.fine_tuning_method == "lora":
+    new_modules = _new_modules(info.get("missing_keys", []))
+    if checkpoint is not None:
+        if new_modules:
+            raise ValueError(f"checkpoint {checkpoint} lacks weights for {new_modules}; they would be random")
+        return tokenizer, _module()(classifier)
+    if config.fine_tuning_method == "lora":
         from peft import LoraConfig, TaskType, get_peft_model
+
+        if classifier.base_model_prefix in new_modules:
+            # e.g. a checkpoint lacking encoder weights: training it all would silently be full fine-tuning
+            raise ValueError(f"the encoder itself has missing weights: {info['missing_keys'][:5]}")
 
         classifier = get_peft_model(classifier, LoraConfig(
             task_type=TaskType.SEQ_CLS,
@@ -223,9 +240,19 @@ def load_cross_encoder(config: StudentConfig, checkpoint: str | None = None):
             lora_alpha=config.lora_alpha,
             lora_dropout=config.lora_dropout,
             target_modules=list(config.lora_target_modules or ()),
+            modules_to_save=new_modules,
             bias="none",
         ))
-        return tokenizer, _module()(classifier)
+        frozen_new = sorted({
+            name for name, parameter in classifier.named_parameters()
+            if not parameter.requires_grad and "original_module" not in name
+            and any(f"{module}." in name for module in new_modules)
+        })
+        if frozen_new:
+            raise ValueError(f"randomly initialized weights would stay frozen: {frozen_new[:5]}")
+        model = _module()(classifier)
+        model.new_modules = new_modules
+        return tokenizer, model
     model = _module()(classifier)
     for parameter in model.parameters():
         parameter.requires_grad = True
@@ -234,6 +261,7 @@ def load_cross_encoder(config: StudentConfig, checkpoint: str | None = None):
 
 def finalize_cross_encoder_lora(config: StudentConfig, tokenizer, output_dir) -> dict:
     """Merge the selected best adapter (and its head) into a standalone ``best_model``."""
+    import json
     import shutil
     from pathlib import Path
 
@@ -253,6 +281,7 @@ def finalize_cross_encoder_lora(config: StudentConfig, tokenizer, output_dir) ->
     base = AutoModelForSequenceClassification.from_pretrained(
         config.model_name, num_labels=2, label2id=config.label_to_id, id2label=config.id_to_label,
         revision=config.model_revision)
+    adapter_config = json.loads((adapter_dir / "adapter_config.json").read_text())
     merged = PeftModel.from_pretrained(base, adapter_dir).merge_and_unload(safe_merge=True)
     merged.save_pretrained(temporary_dir, safe_serialization=True)
     tokenizer.save_pretrained(temporary_dir)
@@ -269,4 +298,5 @@ def finalize_cross_encoder_lora(config: StudentConfig, tokenizer, output_dir) ->
         "merged_checkpoint": "best_model",
         "decision_threshold": f"best_model/{threshold.name}",
         "standalone_merged_model": True,
+        "modules_to_save": adapter_config.get("modules_to_save"),
     })
