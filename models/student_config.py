@@ -67,6 +67,28 @@ class StudentConfig:
         return asdict(self)
 
 
+def _validate_lora(reranker_values: dict) -> None:
+    for field in ("lora_rank", "lora_alpha"):
+        value = reranker_values[field]
+        if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+            raise ValueError(f"{field} must be a positive integer")
+    lora_dropout = reranker_values["lora_dropout"]
+    if (
+        not isinstance(lora_dropout, (int, float))
+        or isinstance(lora_dropout, bool)
+        or not 0.0 <= float(lora_dropout) < 1.0
+    ):
+        raise ValueError("lora_dropout must be in [0, 1)")
+    target_modules = reranker_values["lora_target_modules"]
+    if (
+        not isinstance(target_modules, list)
+        or not target_modules
+        or any(not isinstance(module, str) or not module for module in target_modules)
+        or len(set(target_modules)) != len(target_modules)
+    ):
+        raise ValueError("lora_target_modules must be a non-empty list of unique strings")
+
+
 def load_student_config(path: Path) -> StudentConfig:
     """Load and validate one JSON student configuration."""
     try:
@@ -202,27 +224,23 @@ def load_student_config(path: Path) -> StudentConfig:
             raise ValueError("reranker positive and negative tokens must differ")
         if reranker_values["fine_tuning_method"] != "lora":
             raise ValueError("generative_reranker fine_tuning_method must be 'lora'")
-        for field in ("lora_rank", "lora_alpha"):
-            value = reranker_values[field]
-            if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
-                raise ValueError(f"{field} must be a positive integer")
-        lora_dropout = reranker_values["lora_dropout"]
-        if (
-            not isinstance(lora_dropout, (int, float))
-            or isinstance(lora_dropout, bool)
-            or not 0.0 <= float(lora_dropout) < 1.0
-        ):
-            raise ValueError("lora_dropout must be in [0, 1)")
-        target_modules = reranker_values["lora_target_modules"]
-        if (
-            not isinstance(target_modules, list)
-            or not target_modules
-            or any(not isinstance(module, str) or not module for module in target_modules)
-            or len(set(target_modules)) != len(target_modules)
-        ):
-            raise ValueError("lora_target_modules must be a non-empty list of unique strings")
+        _validate_lora(reranker_values)
         if not isinstance(reranker_values["gradient_checkpointing"], bool):
             raise ValueError("gradient_checkpointing must be a boolean")
+    elif architecture == "cross_encoder":
+        # Cross-encoders may use LoRA (2026-12-02: same recipe as the reranker) or full fine-tuning.
+        lora_fields = {"fine_tuning_method", "lora_rank", "lora_alpha", "lora_dropout", "lora_target_modules"}
+        if supplied_reranker_fields - lora_fields:
+            raise ValueError("cross_encoder config cannot define generative reranker fields")
+        method = reranker_values["fine_tuning_method"] or "full"
+        if method not in {"full", "lora"}:
+            raise ValueError("cross_encoder fine_tuning_method must be 'full' or 'lora'")
+        if method == "full" and supplied_reranker_fields - {"fine_tuning_method"}:
+            raise ValueError("lora_* fields require fine_tuning_method 'lora'")
+        if method == "lora":
+            _validate_lora(reranker_values)
+        reranker_values["fine_tuning_method"] = method
+        reranker_values["gradient_checkpointing"] = False
     elif supplied_reranker_fields:
         raise ValueError(
             f"{architecture} config cannot define generative reranker fields"

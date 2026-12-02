@@ -236,6 +236,7 @@ def train_configured_student(
         best_checkpoint_name=(
             "best_adapter"
             if config.architecture == "generative_reranker"
+            or (config.architecture == "cross_encoder" and config.fine_tuning_method == "lora")
             else "best_model"
         ),
     )
@@ -272,6 +273,13 @@ def train_configured_student(
             tokenizer,
             output_dir,
         )
+    elif config.architecture == "cross_encoder" and config.fine_tuning_method == "lora":
+        from models.cross_encoder_student import finalize_cross_encoder_lora
+
+        merged_dir = output_dir / "best_model"
+        if resume and merged_dir.exists() and not (output_dir / "training_summary.json").exists():
+            shutil.rmtree(merged_dir)   # an earlier attempt died while merging; redo it
+        checkpoint_manifest = finalize_cross_encoder_lora(config, tokenizer, output_dir)
 
     summary = {
         "student_id": config.student_id,

@@ -38,8 +38,9 @@ STUDENTS = {
     "deberta-v3-base": {"config": "configs/students/deberta_v3_base.json",
                         "wdc_config": "configs/students/deberta_v3_base_wdc.json", "precision": "fp32"},
 }
-# Cross-encoder recipe (contract draft; the reranker recipe is unchanged).
-RECIPE = {"batch_size": 16, "validation_batch_size": 64, "num_epochs": 10, "learning_rate": "3e-5",
+# Cross-encoder recipe = the reranker's (2026-12-02): LoRA r8/a16 (in the student configs), lr 2e-4,
+# effective batch 16 (16 x 1 here, 1 x 16 for the reranker), 10 epochs, patience 3, warmup 10%, wd 0.01.
+RECIPE = {"batch_size": 16, "validation_batch_size": 64, "num_epochs": 10, "learning_rate": "2e-4",
           "weight_decay": "0.01", "warmup_ratio": "0.1", "early_stopping_patience": 3, "max_input_length": 512}
 
 _WDC = "data/cache/wdc_products"
@@ -75,7 +76,10 @@ WEIGHT_SUFFIXES = {".safetensors", ".bin", ".pt", ".pth", ".ckpt"}
 
 
 def _is_weight(path: Path, base: Path) -> bool:
+    """Merged models and resume points are left out; the small LoRA adapter (best_adapter) is kept."""
     parts = set(path.relative_to(base).parts)
+    if "best_adapter" in parts:
+        return False
     return bool(WEIGHT_PARTS & parts) or any(p.endswith(".prev") for p in parts) or path.suffix in WEIGHT_SUFFIXES
 
 

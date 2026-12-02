@@ -188,13 +188,20 @@ def _module():
             return SimpleNamespace(loss=loss, logits=logits)
 
         def save_pretrained(self, path, **kwargs):
+            # LoRA: PEFT writes the adapter and the trainable head (modules_to_save).
             self.classifier.save_pretrained(path, **kwargs)
 
     return CrossEncoderClassifier
 
 
 def load_cross_encoder(config: StudentConfig, checkpoint: str | None = None):
-    """Tokenizer and wrapped classifier, every parameter trainable (full fine-tuning)."""
+    """Tokenizer and wrapped classifier.
+
+    Training (no checkpoint): full fine-tuning makes every parameter trainable; LoRA attaches
+    adapters to ``lora_target_modules`` and keeps the 2-class head fully trainable (PEFT
+    SEQ_CLS saves it with the adapter). Evaluation loads the standalone ``best_model``
+    (for LoRA, the adapter merged into the base model by ``finalize_cross_encoder_lora``).
+    """
     from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
     source = checkpoint or config.model_name
@@ -207,7 +214,59 @@ def load_cross_encoder(config: StudentConfig, checkpoint: str | None = None):
         id2label=config.id_to_label,
         revision=revision,
     )
+    if checkpoint is None and config.fine_tuning_method == "lora":
+        from peft import LoraConfig, TaskType, get_peft_model
+
+        classifier = get_peft_model(classifier, LoraConfig(
+            task_type=TaskType.SEQ_CLS,
+            r=config.lora_rank,
+            lora_alpha=config.lora_alpha,
+            lora_dropout=config.lora_dropout,
+            target_modules=list(config.lora_target_modules or ()),
+            bias="none",
+        ))
+        return tokenizer, _module()(classifier)
     model = _module()(classifier)
     for parameter in model.parameters():
         parameter.requires_grad = True
     return tokenizer, model
+
+
+def finalize_cross_encoder_lora(config: StudentConfig, tokenizer, output_dir) -> dict:
+    """Merge the selected best adapter (and its head) into a standalone ``best_model``."""
+    import shutil
+    from pathlib import Path
+
+    from peft import PeftModel
+    from transformers import AutoModelForSequenceClassification
+    from utils.checkpoint_manifest import write_checkpoint_manifest
+
+    output_dir = Path(output_dir)
+    adapter_dir, merged_dir = output_dir / "best_adapter", output_dir / "best_model"
+    temporary_dir = output_dir / "best_model.tmp"
+    if not (adapter_dir / "adapter_config.json").is_file():
+        raise FileNotFoundError(f"Best LoRA adapter is incomplete: {adapter_dir}")
+    if temporary_dir.exists():
+        shutil.rmtree(temporary_dir)
+    if merged_dir.exists():
+        raise FileExistsError(f"Refusing to replace existing merged checkpoint: {merged_dir}")
+    base = AutoModelForSequenceClassification.from_pretrained(
+        config.model_name, num_labels=2, label2id=config.label_to_id, id2label=config.id_to_label,
+        revision=config.model_revision)
+    merged = PeftModel.from_pretrained(base, adapter_dir).merge_and_unload(safe_merge=True)
+    merged.save_pretrained(temporary_dir, safe_serialization=True)
+    tokenizer.save_pretrained(temporary_dir)
+    threshold = output_dir / "decision_threshold.json"
+    if not threshold.is_file():
+        raise FileNotFoundError(f"Selected threshold is missing: {threshold}")
+    shutil.copy2(threshold, temporary_dir / threshold.name)
+    temporary_dir.replace(merged_dir)
+    return write_checkpoint_manifest(output_dir, {
+        "model_name": config.model_name,
+        "model_revision": config.model_revision,
+        "fine_tuning_method": "lora",
+        "adapter_checkpoint": "best_adapter",
+        "merged_checkpoint": "best_model",
+        "decision_threshold": f"best_model/{threshold.name}",
+        "standalone_merged_model": True,
+    })

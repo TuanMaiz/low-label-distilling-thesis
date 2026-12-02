@@ -12,5 +12,15 @@
   "input_truncation": true,
   "field_token_caps": {
     "description": 128
-  }
+  },
+  "fine_tuning_method": "lora",
+  "lora_rank": 8,
+  "lora_alpha": 16,
+  "lora_dropout": 0.05,
+  "lora_target_modules": [
+    "query",
+    "key",
+    "value",
+    "attention.output.dense"
+  ]
 }

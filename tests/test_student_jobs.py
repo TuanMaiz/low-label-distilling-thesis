@@ -49,7 +49,12 @@ class StudentJobsTest(unittest.TestCase):
         cls._tmp = tempfile.TemporaryDirectory()
         tmp = cls.tmp = Path(cls._tmp.name)
         model_dir = build_tiny(tmp)
-        config = str(write_config(tmp, model_dir, max_len=64, name="tiny-ce"))
+        config_path = write_config(tmp, model_dir, max_len=64, name="tiny-ce")
+        payload = json.loads(config_path.read_text())       # LoRA, as decided 2026-12-02
+        payload.update(fine_tuning_method="lora", lora_rank=4, lora_alpha=8, lora_dropout=0.0,
+                       lora_target_modules=["query", "key", "value", "attention.output.dense"])
+        config_path.write_text(json.dumps(payload))
+        config = str(config_path)
         ids = [f"pair-{i:02d}" for i in range(15)]
         write_jsonl(tmp / "inputs.jsonl", [{"pair_id": p, "input_text": text(i)} for i, p in enumerate(ids)])
         with (tmp / "majority.csv").open("w", newline="") as handle:
@@ -94,7 +99,8 @@ class StudentJobsTest(unittest.TestCase):
         archive = jobs.package_oof(root)
         names = zipfile.ZipFile(archive).namelist()
         self.assertIn(f"wdc/{STUDENT}/oof/oof_predictions.csv", names)
-        self.assertFalse([n for n in names if "best_model" in n or "/resume/" in n or n.endswith(".safetensors")])
+        self.assertFalse([n for n in names if "best_model" in n or "/resume/" in n])
+        self.assertFalse([n for n in names if n.endswith(".safetensors") and "/best_adapter/" not in n])
 
     def test_2_arm_trains_validates_tests_once_and_packages_without_weights(self):
         runner = RecordingRunner()
@@ -111,6 +117,10 @@ class StudentJobsTest(unittest.TestCase):
                        "run/decision_threshold.json", "inputs.json"):
             self.assertIn(f"wdc/{STUDENT}/arm-G-seed43/{wanted}", names)
         self.assertFalse([n for n in names if "best_model" in n or "/resume/" in n])
+        self.assertIn(f"wdc/{STUDENT}/arm-G-seed43/run/best_adapter/adapter_model.safetensors", names)
+        summary = json.loads((out / "run/training_summary.json").read_text())
+        self.assertEqual((summary["fine_tuning_method"], summary["learning_rate"]), ("lora", 1e-3))
+        self.assertTrue((out / "run/best_model/decision_threshold.json").exists())   # merged standalone model
         before = (out / "test-predictions.jsonl").read_bytes()
         again = RecordingRunner()
         jobs.step_arm(again, self.out, "wdc", STUDENT, "G", 43)

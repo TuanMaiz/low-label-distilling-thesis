@@ -1,0 +1,93 @@
+"""Cross-encoder students with LoRA (decision 2026-12-02): config rules, trainable parameters,
+and the merged best_model giving the same probabilities as the adapter it came from. CPU only."""
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+import torch
+
+from models.cross_encoder_student import CrossEncoderCollator, CrossEncoderDataset, load_cross_encoder
+from models.student_config import load_student_config
+from tests.test_cross_encoder_student import build_tiny, rows, write_config
+
+LORA = dict(fine_tuning_method="lora", lora_rank=4, lora_alpha=8, lora_dropout=0.0,
+            lora_target_modules=["query", "key", "value", "attention.output.dense"])
+
+
+class CrossEncoderLoraTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls.tmp = Path(cls._tmp.name)
+        cls.model_dir = build_tiny(cls.tmp)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.cleanup()
+
+    def config_path(self, name="lora", **extra):
+        path = write_config(self.tmp, self.model_dir, max_len=48, name=name)
+        payload = json.loads(path.read_text())
+        payload.update(LORA, **extra)
+        path.write_text(json.dumps(payload))
+        return path
+
+    def test_config_rules(self):
+        self.assertEqual(load_student_config(self.config_path()).fine_tuning_method, "lora")
+        self.assertEqual(load_student_config(write_config(self.tmp, self.model_dir, name="full")).fine_tuning_method,
+                         "full")
+        for bad in ({"reranker_instruction": "x"}, {"fine_tuning_method": "qlora"}, {"lora_rank": 0}):
+            with self.assertRaises(ValueError):
+                load_student_config(self.config_path("bad", **bad))
+        path = write_config(self.tmp, self.model_dir, name="full-with-rank")
+        payload = json.loads(path.read_text()); payload["lora_rank"] = 8; path.write_text(json.dumps(payload))
+        with self.assertRaisesRegex(ValueError, "require fine_tuning_method 'lora'"):
+            load_student_config(path)
+        for real in ["roberta_base", "roberta_base_wdc", "deberta_v3_base", "deberta_v3_base_wdc"]:
+            c = load_student_config(Path(f"configs/students/{real}.json"))
+            self.assertEqual((c.fine_tuning_method, c.lora_rank, c.lora_alpha), ("lora", 8, 16))
+
+    def test_only_adapters_and_head_train(self):
+        _, model = load_cross_encoder(load_student_config(self.config_path()))
+        trainable = [n for n, p in model.named_parameters() if p.requires_grad]
+        self.assertTrue(trainable)
+        self.assertTrue(all("lora_" in n or "classifier" in n for n in trainable))
+        self.assertTrue(any("classifier" in n and "lora_" not in n for n in trainable))   # head fully trained
+        self.assertFalse([n for n, p in model.named_parameters() if "word_embeddings" in n and p.requires_grad])
+
+    def test_merged_model_matches_adapter(self):
+        from experiments.train_student import train_configured_student
+
+        cfg_path = self.config_path("e2e")
+        train, val = self.tmp / "train.jsonl", self.tmp / "val.jsonl"
+        train.write_text("".join(json.dumps(r) + "\n" for r in rows(24, soft=True)))
+        val.write_text("".join(json.dumps(r) + "\n" for r in rows(12)))
+        out = self.tmp / "run"
+        summary = train_configured_student(student_config=cfg_path, train_targets=train, validation_targets=val,
+                                           output_dir=out, batch_size=4, num_epochs=2, learning_rate=1e-2,
+                                           warmup_ratio=0.1, seed=1, device="cpu", precision="fp32",
+                                           early_stopping_patience=5)
+        self.assertEqual(summary["fine_tuning_method"], "lora")
+        self.assertIsNotNone(summary["checkpoint_manifest"])
+        self.assertTrue((out / "best_adapter/adapter_config.json").exists())
+        config = load_student_config(cfg_path)
+        tok, merged = load_cross_encoder(config, checkpoint=str(out / "best_model"))
+        from peft import PeftModel
+        from transformers import AutoModelForSequenceClassification
+        base = AutoModelForSequenceClassification.from_pretrained(str(self.model_dir), num_labels=2)
+        adapter = PeftModel.from_pretrained(base, out / "best_adapter")
+        batch = CrossEncoderCollator(tok)([CrossEncoderDataset(rows(4), tok, config)[i] for i in range(4)])
+        merged.eval(); adapter.eval()
+        with torch.no_grad():
+            a = merged(input_ids=batch["input_ids"], attention_mask=batch["attention_mask"]).logits
+            b = adapter(input_ids=batch["input_ids"], attention_mask=batch["attention_mask"]).logits
+        self.assertTrue(torch.allclose(a, b, atol=1e-5))
+        self.assertFalse(torch.allclose(a, base.__class__.from_pretrained(str(self.model_dir), num_labels=2)(
+            input_ids=batch["input_ids"], attention_mask=batch["attention_mask"]).logits, atol=1e-4))
+
+
+if __name__ == "__main__":
+    unittest.main()

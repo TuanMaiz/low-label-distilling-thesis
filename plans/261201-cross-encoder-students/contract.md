@@ -1,6 +1,6 @@
 # Contract (DRAFT, not signed): cross-encoder students RoBERTa-base and DeBERTa-v3-base
 
-Status: **draft 2026-12-01, waiting for the researcher's sign-off.** Nothing here runs until it is signed.
+Status: **draft 2026-12-01, recipe revised 2026-12-02 (LoRA, same as the reranker); waiting for sign-off.**
 Decisions: D27 (no arm C), D28 (two cross-encoder students, no "cross-encoder does best" claim),
 D29 (arms G, A, S only), D30 (WDC description cap 128 tokens, cross-encoders only).
 
@@ -17,16 +17,20 @@ D29 (arms G, A, S only), D30 (WDC description cap 128 tokens, cross-encoders onl
 |---|---|---|
 | Hugging Face id | `FacebookAI/roberta-base` | `microsoft/deberta-v3-base` |
 | Config (Companies, Geo-ER / WDC) | `roberta_base.json` / `roberta_base_wdc.json` | `deberta_v3_base.json` / `deberta_v3_base_wdc.json` |
-| Fine-tuning | full | full |
-| Precision | fp16 | **fp32** (DeBERTa-v3 is unstable in fp16) |
+| LoRA target modules | `query`, `key`, `value`, `attention.output.dense` | `query_proj`, `key_proj`, `value_proj`, `attention.output.dense` |
+| Precision | fp16 | **fp32** (forum reports of DeBERTa-v3 NaN losses under fp16; a cautious choice) |
 
-## Recipe (both students, all datasets)
+## Recipe: the reranker's recipe (decided 2026-12-02)
 
-- Batch 16, validation batch 64, learning rate 3e-5, weight decay 0.01, warmup 10%, linear decay.
+- **LoRA** rank 8, alpha 16, dropout 0.05, on the four attention projections (the counterparts of
+  Qwen's q/k/v/o); the 2-class head is trained fully (PEFT SEQ_CLS). The best adapter is merged into
+  a standalone `best_model` for evaluation; the adapter is kept in the results zip.
+- Learning rate 2e-4, effective batch 16 (16 × 1 here; 1 × 16 for the reranker, same averaged
+  gradient), weight decay 0.01, warmup 10%, linear decay.
 - Up to 10 epochs, early stopping patience 3 on validation macro-F1; threshold chosen on validation macro-F1.
 - Loss: 2-class cross-entropy (hard labels and soft targets alike).
-- Input: the two records as two segments, 512 tokens, `longest_first` as a safety net.
-  WDC: description capped at 128 tokens per record (D30); truncation statistics stored per run.
+- Differences from the reranker that cannot be avoided: 512-token input (the reranker reads up to
+  4,096); WDC description capped at 128 tokens per record (D30); truncation statistics stored per run.
 
 ## OOF and arm S (per student)
 
@@ -57,7 +61,7 @@ D29 (arms G, A, S only), D30 (WDC description cap 128 tokens, cross-encoders onl
 
 ## Sign-off
 
-- [ ] Recipe above
+- [ ] Recipe above (LoRA, reranker recipe)
 - [x] Hardware: first available provider; one GPU model per student × dataset for the arms (2026-12-01)
 - [x] Private data: datacenter hosts, instance destroyed after download (2026-12-01)
 - Signed: ______ date: ______
